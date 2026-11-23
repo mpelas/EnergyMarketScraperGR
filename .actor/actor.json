@@ -1,19 +1,20 @@
 {
-    "actorSpecification": 1,
-    "name": "gr-see-energy-grid-tracker",
-    "title": "Hellenic & Balkan Energy Market Tracker",
-    "description": "Unifies Greek/SEE energy data from ADMIE (IPTO), HEnEx and ENTSO-E into one hourly JSON dataset: load, RES forecast vs actual, curtailment MW, clearing prices, SMP, cross-border flows, grid-stress indicator and webhook alerts.",
-    "version": "1.1",
-    "buildTag": "latest",
-    "meta": {
-        "templateId": "python-start",
-        "generatedBy": "mistral-large-4-0"
-    },
-    "input": "./input_schema.json",
-    "output": "./output_schema.json",
-    "storages": {
-        "dataset": "./dataset_schema.json",
-        "keyValueStore": "./key_value_store_schema.json"
-    },
-    "dockerfile": "../Dockerfile"
+  "actorSpecification": 1,
+  "name": "gr-see-energy-grid-tracker",
+  "title": "Hellenic & Balkan Energy Market Tracker",
+  "description": "Unifies Greek/SEE energy data from ADMIE (IPTO), HEnEx and ENTSO-E into one hourly UTC JSON dataset: load & RES forecast vs actual, curtailment proxy, day-ahead MCP (avg + min quarter + negative quarters), imbalance price, net cross-border flows, grid-stress indicator and batched webhook alerts.",
+  "version": "1.2",
+  "buildTag": "latest",
+  "meta": {
+    "templateId": "python-start",
+    "generatedBy": "mistral-large-4-0"
+  },
+  "input": "./input_schema.json",
+  "output": "./output_schema.json",
+  "storages": {
+    "dataset": "./dataset_schema.json",
+    "keyValueStore": "./key_value_store_schema.json"
+  },
+  "dockerfile": "../Dockerfile",
+  "icon": "../shopflix scraper logo.png"
 }

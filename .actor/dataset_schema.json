@@ -10,6 +10,7 @@
             "renewables": { "type": "object" },
             "pricing": { "type": "object" },
             "crossBorderFlowsMW": { "type": "object" },
+            "henexVolumeMWh": { "type": "number", "description": "Total day-ahead traded volume for the hour (MWh, as published by HEnEx)" },
             "gridStressIndicator": { "type": "string", "enum": ["LOW", "MODERATE", "HIGH"] },
             "sources": { "type": "array", "items": { "type": "string" } },
             "ingestedAt": { "type": "string" }
@@ -29,6 +30,7 @@
                     "renewables",
                     "pricing",
                     "crossBorderFlowsMW",
+                    "henexVolumeMWh",
                     "sources",
                     "ingestedAt"
                 ]
@@ -44,6 +46,7 @@
                     "renewables": { "label": "Renewables (MW)", "format": "object" },
                     "pricing": { "label": "Pricing (EUR/MWh)", "format": "object" },
                     "crossBorderFlowsMW": { "label": "Cross-border flows (MW)", "format": "object" },
+                    "henexVolumeMWh": { "label": "HEnEx volume (MWh)", "format": "number" },
                     "sources": { "label": "Sources", "format": "array" },
                     "ingestedAt": { "label": "Ingested at", "format": "text" }
                 }

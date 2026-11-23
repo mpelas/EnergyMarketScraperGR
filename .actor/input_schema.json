@@ -28,17 +28,20 @@
             "title": "ADMIE file categories",
             "type": "array",
             "editor": "json",
-            "description": "ADMIE FileCategory codes to request, e.g. RealTimeSCADASystemLoad, ISPDayAheadLoadForecast, ISPWeekAheadLoadForecast, DayAheadSystemMarginalPrice.",
+            "description": "ADMIE FileCategory codes to request. Verified working on the live portal (2026-11): RealTimeSCADA* actuals, ISP1/2/3 forecasts (15-min MTU), SystemRealizationSCADA, RESMV, IMBABE. Legacy names like DayAheadLoadForecast or ExPostImbalancePricingResults return no files anymore. When several versions of a file exist (_01, _02...), only the latest is used.",
             "default": [
                 "RealTimeSCADASystemLoad",
                 "RealTimeSCADARES",
                 "RealTimeSCADAImportsExports",
-                "DayAheadLoadForecast",
-                "DayAheadRESForecast",
+                "SystemRealizationSCADA",
                 "ISP1DayAheadLoadForecast",
                 "ISP1DayAheadRESForecast",
-                "ExPostImbalancePricingResults",
-                "SystemRealizationSCADA"
+                "ISP2DayAheadLoadForecast",
+                "ISP2DayAheadRESForecast",
+                "ISP3IntraDayLoadForecast",
+                "ISP3IntraDayRESForecast",
+                "RESMV",
+                "IMBABE"
             ],
             "items": {
                 "type": "string"
@@ -48,13 +51,13 @@
             "title": "Fetch HEnEx day-ahead market results",
             "type": "boolean",
             "default": true,
-            "description": "Downloads the YYYYMMDD_EL-DAM_Results_EN xlsx package from enexgroup.gr and extracts hourly market clearing prices (MCP) and volumes."
+            "description": "Downloads the latest YYYYMMDD_EL-DAM_Results_EN_vNN xlsx package from enexgroup.gr and aggregates the 15-minute MTU clearing prices (MCP) to hourly: average, minimum quarter, and count of negative quarters, plus traded volume."
         },
         "includeEntsoeFlows": {
             "title": "Fetch cross-border flows (ENTSO-E Transparency)",
             "type": "boolean",
             "default": false,
-            "description": "Queries the ENTSO-E Transparency Platform REST API for physical flows on the GR borders (IT, BG, MK, AL, TR). Requires a free ENTSO-E security token."
+            "description": "Queries the ENTSO-E Transparency Platform REST API for physical flows (A11/A16) on the GR borders (IT, BG, MK, AL, TR) in BOTH directions, returned as signed net flow (positive = into Greece), resolution-aware (PT15M/PT30M/PT60M). Requires a free ENTSO-E security token."
         },
         "entsoeApiKey": {
             "title": "ENTSO-E security token (optional)",
@@ -66,13 +69,13 @@
             "title": "Alert webhook URL (optional)",
             "type": "string",
             "editor": "textfield",
-            "description": "HTTP endpoint (Slack/Discord/custom) that receives a JSON alert when a threshold is breached."
+            "description": "HTTP endpoint (Slack/Discord/custom) that receives ONE JSON digest per run (all alerts grouped by day) when thresholds are breached."
         },
         "alertThresholds": {
             "title": "Alert thresholds",
             "type": "object",
             "editor": "json",
-            "description": "Trigger a webhook alert when curtailment MW exceeds maxCurtailmentMW, or MCP (EUR/MWh) falls below minMCPPrice (negative-price alert).",
+            "description": "Trigger an alert when the curtailment proxy MW exceeds maxCurtailmentMW, or the hourly MCP (EUR/MWh) falls below minMCPPrice (negative-price alert; severity CRITICAL if any 15-min quarter was negative).",
             "default": {
                 "maxCurtailmentMW": 300.0,
                 "minMCPPrice": 0.0

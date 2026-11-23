@@ -3,6 +3,10 @@
 Unifies ADMIE (IPTO), HEnEx and (optionally) ENTSO-E data into one hourly
 JSON dataset per run. Pay-per-event monetization: one-time `run_started`
 charge plus `energy_record_pushed` per dataset record.
+
+All timestamps are normalized to UTC: ADMIE and HEnEx publish local Athens
+time (Europe/Athens) and are converted with zoneinfo (DST 23/25-hour days
+handled); ENTSO-E is already UTC.
 """
 
 from __future__ import annotations
@@ -13,12 +17,11 @@ from typing import Any, Dict, List
 
 from apify import Actor
 
-from .alerts import evaluate_record, send_webhook
+from .alerts import evaluate_record, send_webhook_digest
 from .normalize import (
     compute_grid_stress,
     finalize,
-    hour_timestamp,
-    ingest_admie_wide,
+    ingest_admie_table,
     ingest_entsoe_flow,
     henex_hourly_aggregate,
     new_record,
@@ -71,7 +74,7 @@ async def main() -> None:
 
         sources = EnergySources(proxy_url=proxy_url)
         raw_records: List[Dict[str, Any]] = []
-        errors: List[str] = []
+        errors: List[str] = list(sources.errors)
 
         try:
             # ---- ADMIE (range query covers all days at once) ----
@@ -81,8 +84,10 @@ async def main() -> None:
                     Actor.log.info(f"ADMIE: downloaded {len(files)} file(s)")
                     admie_records: Dict[str, Dict[str, Any]] = {}
                     for f in files:
-                        n = ingest_admie_wide(f["rows"], f["category"], f["sourceUrl"], admie_records)
-                        Actor.log.info(f"ADMIE {f['category']}: {n} hour-cells from {f['sourceUrl'].rsplit('/', 1)[-1]}")
+                        n = ingest_admie_table(f["rows"], f["category"], f["sourceUrl"], admie_records)
+                        Actor.log.info(f"ADMIE {f['category']}: {n} point-cells from {f['sourceUrl'].rsplit('/', 1)[-1]}")
+                        if n == 0:
+                            errors.append(f"ADMIE {f['category']}: file downloaded but 0 cells parsed ({f['sourceUrl'].rsplit('/', 1)[-1]})")
                     raw_records.extend(admie_records.values())
                 except Exception as e:
                     errors.append(f"ADMIE: {e}")
@@ -107,6 +112,7 @@ async def main() -> None:
             if include_entsoe:
                 if not entsoe_key:
                     Actor.log.warning("includeEntsoeFlows=true but no entsoeApiKey given; skipping ENTSO-E.")
+                    errors.append("ENTSO-E: includeEntsoeFlows=true but entsoeApiKey missing")
                 else:
                     try:
                         day = date_from
@@ -124,29 +130,40 @@ async def main() -> None:
         finally:
             await sources.close()
 
+        errors.extend(sources.errors)
+
         records = finalize(raw_records)
         Actor.log.info(f"Normalized into {len(records)} hourly record(s)")
 
-        # Store-test safety: never exit with an empty dataset
+        # Store-test safety: never exit with an empty dataset. The fallback
+        # record is pushed WITHOUT a charged event - users are not charged
+        # for a run that produced no data.
+        pushed = 0
         if not records:
             fallback = new_record(f"{date_from.isoformat()}T00:00:00Z")
             fallback["gridStressIndicator"] = compute_grid_stress(fallback)
             fallback["note"] = "No source data available for the requested range; sources: " + "; ".join(errors or ["none returned data"])
+            await Actor.push_data(fallback)
+            pushed = 1
             records = [fallback]
+        else:
+            for rec in records:
+                await Actor.push_data(rec, charged_event_name=PRIMARY_EVENT)
+                pushed += 1
 
         alerts: List[Dict[str, Any]] = []
-        pushed = 0
         for rec in records:
             alerts.extend(evaluate_record(rec, thresholds))
-            await Actor.push_data(rec, charged_event_name=PRIMARY_EVENT)
-            pushed += 1
 
         for alert in alerts:
             Actor.log.warning(f"ALERT {alert['type']}: {alert['message']}")
-            if webhook_url:
-                ok = await send_webhook(webhook_url, alert)
-                if not ok:
-                    Actor.log.warning(f"Webhook dispatch failed for {alert['type']}")
+
+        webhook_ok = None
+        if webhook_url and alerts:
+            # one digest POST for the whole run, grouped by day (no per-alert storm)
+            webhook_ok = await send_webhook_digest(webhook_url, alerts)
+            if not webhook_ok:
+                Actor.log.warning("Webhook digest dispatch failed")
 
         summary = {
             "dateFrom": date_from.isoformat(),
@@ -158,6 +175,7 @@ async def main() -> None:
             "finishedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         }
         await Actor.set_value("run_summary", summary)
+
         if alerts:
             await Actor.set_value("alerts", alerts)
 
