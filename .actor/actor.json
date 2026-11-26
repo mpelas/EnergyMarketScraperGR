@@ -3,7 +3,7 @@
   "name": "gr-see-energy-grid-tracker",
   "title": "Hellenic & Balkan Energy Market Tracker",
   "description": "Unifies Greek/SEE energy data from ADMIE (IPTO), HEnEx and ENTSO-E into one hourly UTC JSON dataset: load & RES forecast vs actual, curtailment proxy, day-ahead MCP (avg + min quarter + negative quarters), imbalance price, net cross-border flows, grid-stress indicator and batched webhook alerts.",
-  "version": "1.2",
+  "version": "1.3",
   "buildTag": "latest",
   "meta": {
     "templateId": "python-start",

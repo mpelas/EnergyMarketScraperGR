@@ -63,7 +63,8 @@
             "title": "ENTSO-E security token (optional)",
             "type": "string",
             "editor": "textfield",
-            "description": "Free API token from https://transparency.entsoe.eu/. Required only when includeEntsoeFlows is true."
+            "isSecret": true,
+            "description": "Free API token from https://transparency.entsoe.eu/ (Account Settings > Security Token). Required only when includeEntsoeFlows is true. Marked as a secret input: Apify encrypts it at rest and hides it in the Console."
         },
         "alertWebhookUrl": {
             "title": "Alert webhook URL (optional)",

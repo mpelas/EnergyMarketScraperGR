@@ -6,7 +6,8 @@
 2. HEnEx day-ahead market results (xlsx via Liferay document library links)
    https://www.enexgroup.gr/markets-publications-el-day-ahead-market
 3. ENTSO-E Transparency Platform REST API (optional, needs a security token)
-   https://transparency.entsoe.eu/api
+   https://web-api.tp.entsoe.eu/api  (production endpoint per TP docs;
+   physical flows A11 use in_Domain/out_Domain, NOT *BiddingZone_Domain)
 
 Everything is defensive: any failure is recorded in `self.errors` and the
 method returns an empty list, so one broken portal never kills the whole run.
@@ -35,7 +36,7 @@ ADMIE_BASE = "https://www.admie.gr"
 ADMIE_FILE_RANGE = f"{ADMIE_BASE}/getOperationMarketFilewRange"
 HENEX_BASE = "https://www.enexgroup.gr"
 HENEX_DAM_PAGE = f"{HENEX_BASE}/markets-publications-el-day-ahead-market"
-ENTSOE_API = "https://transparency.entsoe.eu/api"
+ENTSOE_API = "https://web-api.tp.entsoe.eu/api"
 
 # Bidding-zone EIC codes (16 chars) for Greece's borders, from ENTSO-E's
 # official EIC code list (eepublicdownloads.entsoe.eu/eic-codes-csv/Y_eiccodes.csv).
@@ -97,24 +98,55 @@ def _keep_latest_versions(entries: List[Dict[str, Any]]) -> List[Dict[str, Any]]
     return list(best.values())
 
 
-async def _get(client: httpx.AsyncClient, url: str, params: Optional[dict] = None, retries: int = 3) -> Optional[httpx.Response]:
-    """GET with simple exponential backoff. Returns None on final failure."""
+async def _get(
+    client: httpx.AsyncClient,
+    url: str,
+    params: Optional[dict] = None,
+    retries: int = 3,
+    errors: Optional[List[str]] = None,
+    label: str = "",
+) -> Optional[httpx.Response]:
+    """GET with simple exponential backoff. Returns None on final failure.
+
+    When `errors` is given, a detailed message (HTTP status + first 200 chars
+    of the body, or the exception text) is appended there, so callers don't
+    have to guess why a request failed. 4xx responses are not retried.
+    """
     import asyncio
 
     delay = 2.0
+    last_err = ""
     for attempt in range(1, retries + 1):
         try:
             resp = await client.get(url, params=params, timeout=45.0)
             if resp.status_code == 429 or resp.status_code >= 500:
-                raise httpx.HTTPStatusError(f"{resp.status_code}", request=resp.request, response=resp)
-            resp.raise_for_status()
+                last_err = f"HTTP {resp.status_code}: {resp.text[:200]}"
+                raise httpx.HTTPStatusError(last_err, request=resp.request, response=resp)
+            if resp.status_code >= 400:
+                if errors is not None:
+                    errors.append(f"{label or url}: HTTP {resp.status_code}: {resp.text[:200]}")
+                return None
             return resp
-        except Exception:
+        except Exception as e:
+            last_err = str(e) or repr(e)
             if attempt == retries:
+                if errors is not None:
+                    errors.append(f"{label or url}: request failed after {retries} attempts: {last_err}")
                 return None
             await asyncio.sleep(delay)
             delay *= 2
     return None
+
+
+def _new_client(headers: Dict[str, str], proxy_url: Optional[str]) -> httpx.AsyncClient:
+    """Build an AsyncClient; `proxy` kwarg (httpx>=0.26) vs `proxies` (<0.26)."""
+    kwargs: Dict[str, Any] = {"headers": headers, "follow_redirects": True}
+    if proxy_url:
+        try:
+            return httpx.AsyncClient(proxy=proxy_url, **kwargs)
+        except TypeError:
+            return httpx.AsyncClient(proxies=proxy_url, **kwargs)
+    return httpx.AsyncClient(**kwargs)
 
 
 class EnergySources:
@@ -123,7 +155,10 @@ class EnergySources:
             "User-Agent": USER_AGENT,
             "Accept": "application/json, text/html, text/csv, application/vnd.ms-excel, application/vnd.openxmlformats-officedocument.spreadsheetml.sheet, application/zip, */*",
         }
-        self.client = httpx.AsyncClient(headers=headers, proxy=proxy_url, follow_redirects=True)
+        self.client = _new_client(headers, proxy_url)
+        # ENTSO-E is a public token-authenticated API; routing it through the
+        # (paid, residential) proxy wastes money and adds a failure point.
+        self.direct_client = _new_client(headers, None)
         # surfaced to run_summary.errors by the caller
         self.errors: List[str] = []
         for border, (out_zone, in_zone) in GR_BORDERS.items():
@@ -133,6 +168,7 @@ class EnergySources:
 
     async def close(self) -> None:
         await self.client.aclose()
+        await self.direct_client.aclose()
 
     # ------------------------------------------------------------------ ADMIE
     async def fetch_admie_files(self, date_from: date, date_to: date, categories: List[str]) -> List[Dict[str, Any]]:
@@ -221,9 +257,19 @@ class EnergySources:
         """Physical cross-border flows per GR border, signed net (positive =
         into Greece), as [{'border', 'timestamp', 'mw'}] with UTC timestamps.
 
-        Queries documentType A11 (physical flows, processType A16 realised)
-        in BOTH directions per border and nets them, because A11 returns
+        Queries documentType A11 (physical flows, TR 12.1.G) in BOTH
+        directions per border and nets them, because A11 returns
         non-negative quantities per direction.
+
+        Per the ENTSO-E RESTful API docs, border/flow documents (A11, A25,
+        A26, A44, ...) take `in_Domain` / `out_Domain` EIC codes — the
+        `*BiddingZone_Domain` parameters belong to bidding-zone documents
+        (A65 load, A75 generation) and make A11 requests fail. processType
+        is not sent for A11 (reference clients such as entsoe-py omit it).
+
+        Uses the direct (non-proxy) HTTP client. On the first failed request
+        for the day the loop stops: retrying all 10 requests of a day with a
+        bad parameter/token just burns time (the failure is systematic).
         """
         out: List[Dict[str, Any]] = []
         start = f"{day.strftime('%Y%m%d')}0000"
@@ -233,16 +279,17 @@ class EnergySources:
                 params = {
                     "securityToken": api_key,
                     "documentType": "A11",
-                    "processType": "A16",
-                    "outBiddingZone_Domain": out_zone,
-                    "inBiddingZone_Domain": in_zone,
+                    "out_Domain": out_zone,
+                    "in_Domain": in_zone,
                     "periodStart": start,
                     "periodEnd": end,
                 }
-                resp = await _get(self.client, ENTSOE_API, params=params)
+                label = f"ENTSO-E {border} ({out_zone}->{in_zone}) for {day}"
+                resp = await _get(self.direct_client, ENTSOE_API, params=params, errors=self.errors, label=label)
                 if resp is None:
-                    self.errors.append(f"ENTSO-E {border} ({out_zone}->{in_zone}): request failed for {day}")
-                    continue
+                    # first failure of the day is enough to know the config is
+                    # wrong (bad token, bad params, rate limit) - stop here
+                    return []
                 out.extend(parse_entsoe_flows(resp.content, border, sign))
         # net both directions per (border, timestamp)
         net: Dict[tuple, float] = {}
@@ -278,6 +325,12 @@ def parse_entsoe_flows(xml_content: bytes, border: str, sign: float = 1.0) -> Li
     Resolution-aware: each Period carries a `resolution` (PT15M/PT30M/PT60M);
     point N is at periodStart + (N-1)*resolution, which handles 15-minute
     data and midnight rollover correctly.
+
+    CurveType A03 (variable-sized blocks, the default on the new Transparency
+    Platform): a Point at position P with quantity Q means the value Q holds
+    from position P until the NEXT point's position - 1 (the last point runs
+    to the period end). Omitted positions repeat the previous value, so they
+    are expanded here instead of being dropped.
     """
     import xml.etree.ElementTree as ET
 
@@ -295,13 +348,23 @@ def parse_entsoe_flows(xml_content: bytes, border: str, sign: float = 1.0) -> Li
         for period in ts:
             if local(period.tag) != "period":
                 continue
-            pstart = None
+            pstart = pend = None
             resolution = "PT60M"
+            curve_type = "A03"  # TP returns A03 for (almost) all data items
             for child in period:
                 lt = local(child.tag)
                 if lt == "resolution":
                     resolution = (child.text or "PT60M").strip().upper()
-                elif lt == "start":
+                elif lt == "curvetype":
+                    curve_type = (child.text or "A03").strip().upper()
+                elif lt == "timeinterval":
+                    for ti in child:
+                        lti = local(ti.tag)
+                        if lti == "start":
+                            pstart = ti.text
+                        elif lti == "end":
+                            pend = ti.text
+                elif lt == "start":  # legacy flat layout
                     pstart = child.text
             if not pstart:
                 continue
@@ -310,6 +373,13 @@ def parse_entsoe_flows(xml_content: bytes, border: str, sign: float = 1.0) -> Li
                 start_dt = _parse_entsoe_dt(pstart)
             except ValueError:
                 continue
+            end_pos: Optional[int] = None
+            if pend:
+                try:
+                    end_pos = int((_parse_entsoe_dt(pend) - start_dt) / step) + 1
+                except (ValueError, ZeroDivisionError):
+                    end_pos = None
+            points: List[tuple] = []
             for point in period:
                 if local(point.tag) != "point":
                     continue
@@ -323,17 +393,27 @@ def parse_entsoe_flows(xml_content: bytes, border: str, sign: float = 1.0) -> Li
                 if pos is None or val is None:
                     continue
                 try:
-                    mw = float(val) * sign
-                    when = start_dt + (int(pos) - 1) * step
+                    points.append((int(pos), float(val)))
                 except (TypeError, ValueError):
                     continue
-                out.append(
-                    {
-                        "border": border,
-                        "timestamp": f"{when.date().isoformat()}T{when.hour:02d}:{when.minute:02d}:00Z",
-                        "mw": mw,
-                    }
-                )
+            points.sort(key=lambda p: p[0])
+            for i, (pos, val) in enumerate(points):
+                if curve_type == "A03":
+                    # variable block: value holds until the next point's
+                    # position - 1 (last point: until the period end)
+                    next_pos = points[i + 1][0] if i + 1 < len(points) else (end_pos or pos + 1)
+                else:
+                    next_pos = pos + 1
+                mw = val * sign
+                for p in range(pos, max(next_pos, pos + 1)):
+                    when = start_dt + (p - 1) * step
+                    out.append(
+                        {
+                            "border": border,
+                            "timestamp": f"{when.date().isoformat()}T{when.hour:02d}:{when.minute:02d}:00Z",
+                            "mw": mw,
+                        }
+                    )
     return out
 
 

@@ -52,9 +52,9 @@ Then you have to clean, align in time, and merge all of that by hand, hour by ho
 
 ### 3. ENTSO-E Transparency Platform — the European grid data hub (optional)
 
-- **URL:** [https://transparency.entsoe.eu](https://transparency.entsoe.eu)
-- **Registration:** free security token (see guide below) → input field `entsoeApiKey`.
-- **What we get:** **physical cross-border flows** (documentType `A11`, processType `A16` realised) on Greece's borders, queried in **both directions** and returned as **signed net flow (positive = into Greece)**, resolution-aware (`PT15M`/`PT30M`/`PT60M`, correct midnight rollover). Borders: `IT_GR`, `BG_GR`, `MK_GR`, `AL_GR`, `TR_GR`, using the official 16-character bidding-zone EIC codes (e.g. Greece = `10YGR-HTSO-----Y`, verified against ENTSO-E's EIC code list).
+- **URL:** portal [https://transparency.entsoe.eu](https://transparency.entsoe.eu), REST endpoint `https://web-api.tp.entsoe.eu/api` (the current production endpoint; called directly, never through the proxy).
+- **Registration:** free security token (see guide below) → input field `entsoeApiKey` (a **secret** input: encrypted at rest by Apify).
+- **What we get:** **physical cross-border flows** (documentType `A11`, TR 12.1.G, queried with `in_Domain`/`out_Domain` EIC codes — the `*BiddingZone_Domain` parameters are for load/generation documents and make A11 fail) on Greece's borders, queried in **both directions** and returned as **signed net flow (positive = into Greece)**, resolution-aware (`PT15M`/`PT30M`/`PT60M`, correct midnight rollover) and **CurveType A03-aware** (variable-sized blocks: omitted positions repeat the previous value). Borders: `IT_GR`, `BG_GR`, `MK_GR`, `AL_GR`, `TR_GR`, using the official 16-character bidding-zone EIC codes (e.g. Greece = `10YGR-HTSO-----Y`, verified against ENTSO-E's EIC code list).
 - **Why it matters:** it tells you whether Greece was importing or exporting at each hour and from which neighbour — essential for spread analysis vs. neighbouring zones.
 
 ---
@@ -239,6 +239,7 @@ No source returned data for the range (future date, portal down, missing ENTSO-E
 
 ## Changelog
 
+- **v1.3** — Fixed ENTSO-E physical-flow requests (the reason the 2026-11-25 run returned ADMIE-only data): A11 now queried with `in_Domain`/`out_Domain` instead of `outBiddingZone_Domain`/`inBiddingZone_Domain`, no `processType`, against `https://web-api.tp.entsoe.eu/api` (verified against the Transparency Platform RESTful API docs and the entsoe-py reference client). ENTSO-E calls bypass the proxy (public token API). Failed requests now log HTTP status + response snippet and the per-day loop stops after the first failure instead of retrying all 10 requests (~20 min saved per broken run). XML parsing handles CurveType A03 variable blocks (omitted positions repeat the previous value). `run_summary` gains a per-source `sourceStatus` (ok/partial/failed) and a WARN is logged when a requested source returns nothing. `entsoeApiKey` is now a secret input (`isSecret: true`, encrypted at rest).
 - **v1.2** — Correct timezone handling (ADMIE/HEnEx Athens local → UTC via zoneinfo; DST 23/25h days verified on 2026-03-29 / 2026-10-25). Replaced dead ADMIE categories with verified live ones + latest-version selection. Parse ISP 15-minute MTU forecast files. ENTSO-E: corrected 16-char EIC codes (verified against ENTSO-E's list), both flow directions netted, resolution-aware parsing with midnight rollover. HEnEx: latest `_vNN` version, hourly avg + min quarter + negative-quarter count. Curtailment is now an explicit, documented proxy (`estimatedCurtailmentMW` + `resForecastShortfallMW` + `resForecastErrorMW` + `curtailmentBasis`). Per-source errors surfaced in `run_summary`; empty-result fallback no longer charged; webhook alerts batched into one per-run digest; 28 unit tests incl. DST and golden ENTSO-E XML.
 - **v1.1** — Real endpoint mappings, 15-min HEnEx aggregation, tests, live run verified.
 - **v1.0** — Initial release.

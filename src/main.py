@@ -75,6 +75,8 @@ async def main() -> None:
         sources = EnergySources(proxy_url=proxy_url)
         raw_records: List[Dict[str, Any]] = []
         errors: List[str] = list(sources.errors)
+        # per-source outcome for run_summary: ok / partial / failed
+        source_status: Dict[str, str] = {}
 
         try:
             # ---- ADMIE (range query covers all days at once) ----
@@ -89,44 +91,77 @@ async def main() -> None:
                         if n == 0:
                             errors.append(f"ADMIE {f['category']}: file downloaded but 0 cells parsed ({f['sourceUrl'].rsplit('/', 1)[-1]})")
                     raw_records.extend(admie_records.values())
+                    n_err = sum(1 for e in sources.errors if e.startswith("ADMIE"))
+                    if not files:
+                        source_status["ADMIE"] = "failed"
+                    elif n_err:
+                        source_status["ADMIE"] = "partial"
+                    else:
+                        source_status["ADMIE"] = "ok"
                 except Exception as e:
                     errors.append(f"ADMIE: {e}")
                     Actor.log.warning(f"ADMIE fetch failed: {e}")
+                    source_status["ADMIE"] = "failed"
 
             # ---- HEnEx (per day) ----
             if include_henex:
                 day = date_from
+                henex_days_ok = 0
+                henex_days_total = 0
                 while day <= date_to:
+                    henex_days_total += 1
                     try:
                         packages = await sources.fetch_henex_dam(day)
                         if not packages:
                             errors.append(f"HEnEx: no results package found for {day}")
+                        else:
+                            henex_days_ok += 1
                         for pkg in packages:
                             raw_records.extend(henex_hourly_aggregate(pkg["rows"], pkg["day"], pkg["sourceUrl"]))
                     except Exception as e:
                         errors.append(f"HEnEx {day}: {e}")
                         Actor.log.warning(f"HEnEx fetch failed for {day}: {e}")
                     day += timedelta(days=1)
+                if henex_days_ok == 0:
+                    source_status["HEnEx"] = "failed"
+                elif henex_days_ok < henex_days_total:
+                    source_status["HEnEx"] = "partial"
+                else:
+                    source_status["HEnEx"] = "ok"
 
             # ---- ENTSO-E cross-border flows (optional) ----
             if include_entsoe:
                 if not entsoe_key:
                     Actor.log.warning("includeEntsoeFlows=true but no entsoeApiKey given; skipping ENTSO-E.")
                     errors.append("ENTSO-E: includeEntsoeFlows=true but entsoeApiKey missing")
+                    source_status["ENTSO-E"] = "failed"
                 else:
                     try:
+                        entsoe_points = 0
+                        entsoe_days_ok = 0
+                        entsoe_days_total = 0
                         day = date_from
                         while day <= date_to:
+                            entsoe_days_total += 1
                             flows = await sources.fetch_entsoe_flows(day, entsoe_key)
+                            if flows:
+                                entsoe_days_ok += 1
+                            entsoe_points += len(flows)
                             for f in flows:
                                 rec = new_record(f["timestamp"])
                                 ingest_entsoe_flow(rec, f["border"], f["mw"])
                                 raw_records.append(rec)
                             day += timedelta(days=1)
-                        Actor.log.info("ENTSO-E flows fetched.")
+                        if entsoe_points:
+                            Actor.log.info(f"ENTSO-E flows fetched: {entsoe_points} point(s) over {entsoe_days_ok}/{entsoe_days_total} day(s).")
+                            source_status["ENTSO-E"] = "ok" if entsoe_days_ok == entsoe_days_total else "partial"
+                        else:
+                            Actor.log.warning("ENTSO-E: all flow requests returned no data; see run_summary.errors for HTTP details.")
+                            source_status["ENTSO-E"] = "failed"
                     except Exception as e:
                         errors.append(f"ENTSO-E: {e}")
                         Actor.log.warning(f"ENTSO-E fetch failed: {e}")
+                        source_status["ENTSO-E"] = "failed"
         finally:
             await sources.close()
 
@@ -165,12 +200,17 @@ async def main() -> None:
             if not webhook_ok:
                 Actor.log.warning("Webhook digest dispatch failed")
 
+        for src, status in source_status.items():
+            if status == "failed":
+                Actor.log.warning(f"Source {src} returned NO data for the requested range (requested but failed).")
+
         summary = {
             "dateFrom": date_from.isoformat(),
             "dateTo": date_to.isoformat(),
             "recordsPushed": pushed,
             "alertsTriggered": len(alerts),
             "sourcesUsed": sorted({s for r in records for s in r.get("sources", [])}),
+            "sourceStatus": source_status,
             "errors": errors,
             "finishedAt": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
         }
